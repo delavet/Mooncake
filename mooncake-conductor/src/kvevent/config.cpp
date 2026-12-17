@@ -164,11 +164,31 @@ std::optional<prefixindex::SourceLayout> ParseSglangHiCache(
     if (service.publisher_kind != common::PublisherKind::kMooncake ||
         service.hash_profile.strategy != "sglang" ||
         !service.lora_name.empty() || !value.isObject() ||
-        value.size() != (value.isMember("local_checkpoint_events") ? 4u : 3u) ||
+        !value["kv_suffixes"].isArray() || value["kv_suffixes"].empty() ||
+        !value["checkpoint_suffixes"].isArray() ||
         (value.isMember("local_checkpoint_events") &&
          !value["local_checkpoint_events"].isBool()) ||
         !value["key_prefix"].isString() ||
         value["key_prefix"].asString().empty())
+        return std::nullopt;
+
+    // An explicit empty checkpoint array declares a page-only deployment.
+    // SWA and its state pools use the same tail length as SGLang
+    // batch_exists_v2.
+    const bool checkpoints = !value["checkpoint_suffixes"].empty();
+    const bool window = value.isMember("swa_suffixes");
+    const bool local_events =
+        value.get("local_checkpoint_events", false).asBool();
+    const auto* model = FindSglangModelCacheSpec(service.model_name);
+    if (value.size() != 3u + value.isMember("local_checkpoint_events") +
+                            (window ? 2u : 0u) ||
+        (window &&
+         (!value["swa_suffixes"].isArray() || value["swa_suffixes"].empty() ||
+          !value["swa_trailing_pages"].isInt64() ||
+          value["swa_trailing_pages"].asInt64() <= 0)) ||
+        (local_events && (!checkpoints || window)) ||
+        (model && ((model->checkpoints && !checkpoints) ||
+                   (model->sliding_window && !window))))
         return std::nullopt;
 
     const auto prefix = value["key_prefix"].asString() + "_";
@@ -178,8 +198,7 @@ std::optional<prefixindex::SourceLayout> ParseSglangHiCache(
     layout->alignment_tokens = service.block_size;
     layout->hash_domains = {HashDomain::kSglangStorage,
                             HashDomain::kSglangEvent};
-    layout->local_checkpoint_events =
-        value.get("local_checkpoint_events", false).asBool();
+    layout->local_checkpoint_events = local_events;
 
     SourceLayout binding;
     binding.source = LayoutSource::kMooncake;
@@ -188,12 +207,15 @@ std::optional<prefixindex::SourceLayout> ParseSglangHiCache(
     std::set<std::string> suffixes;
     for (const auto& [field, match] :
          {std::pair{"kv_suffixes", MatchPolicy::kDense},
-          std::pair{"checkpoint_suffixes", MatchPolicy::kCheckpoint}}) {
+          std::pair{"checkpoint_suffixes", MatchPolicy::kCheckpoint},
+          std::pair{"swa_suffixes", MatchPolicy::kWindow}}) {
         const auto& parts = value[field];
-        if (!parts.isArray() || parts.empty()) return std::nullopt;
+        if (parts.empty()) continue;
         CacheGroupLayout group;
         group.id = field;
         group.match = match;
+        if (match == MatchPolicy::kWindow)
+            group.trailing_blocks = value["swa_trailing_pages"].asInt64();
         group.block_tokens = service.block_size;
         group.alignment_tokens = service.block_size;
         group.parts.clear();

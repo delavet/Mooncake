@@ -392,7 +392,9 @@ std::map<std::string, CacheHitResult> HybridIndex::Query(
                             if (estimated && (dense & 0x02))
                                 result.local_kv_estimate = std::max(
                                     *result.local_kv_estimate, boundary);
-                            valid = dense;
+                            // A page-only local estimate cannot certify Store
+                            // residency even when there is no state group.
+                            valid = estimated ? (dense & 0x0c) : dense;
                         } else {
                             const size_t required =
                                 std::min(std::max<size_t>(1, window_blocks),

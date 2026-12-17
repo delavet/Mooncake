@@ -92,6 +92,7 @@ struct ModelCacheSpec {
 // Exact normalized model aliases only. Unknown/custom served names keep the
 // ordinary path; model names and ContextKeys are never rewritten.
 const ModelCacheSpec* FindModelCacheSpec(std::string_view model_name);
+const ModelCacheSpec* FindSglangModelCacheSpec(std::string_view model_name);
 SourceLayout ResolveModelLayout(const common::ServiceConfig& service);
 std::string ValidateCacheLayout(const CacheLayout& layout);
 std::string ValidateLayoutProfile(const CacheLayout& layout,
