@@ -346,8 +346,8 @@ the key itself, using the convention selected by the registered hash profile:
   (fields separated by `@`), or `connector_block_hash` when present, projected to
   its low 64 bits;
 - `sglang` / `sglang_bigram`: the 64-hex-character hash in an SGLang HiCache key,
-  projected to its first 64 bits. Several component keys of one block, such as
-  separate K and V objects, count as one block until the last is removed.
+  projected to its first 64 bits. In the ordinary path, component keys of one
+  block count as one block until the last is removed.
 
 To index a master stream:
 
@@ -367,3 +367,60 @@ The master's memory replicas feed the `cpu_share` tier and its disk-class
 replicas feed `disk`. Its `group_id` must be empty or `0`. A `cleared` event
 removes every object indexed for that `backend_id` and `tenant_id`. The master
 has no replay endpoint, so any sequence gap marks the stream stale.
+
+### SGLang HiCache with recurrent checkpoints
+
+For a deployment with one dense KV group and one checkpoint group, set
+`sglang_hicache` on the **static Mooncake publisher**. Register each SGLang
+reader with the same tenant, model, page size and `sglang` hash profile.
+The following example uses a single tensor-parallel rank and one convolution
+state. The master endpoint must be dedicated to this context.
+
+```yaml
+kvevent_instance:
+  prefill-0:
+    type: SGLang
+    endpoint: tcp://prefill-0:5557
+    modelname: Qwen/Qwen3.6-35B-A3B
+    block_size: 64
+    dp_rank: 0
+    hash_profile: {strategy: sglang, algorithm: sha256_raw, index_projection: first64_be}
+  store:
+    type: Mooncake
+    endpoint: tcp://master:5558
+    modelname: Qwen/Qwen3.6-35B-A3B
+    block_size: 64
+    dp_rank: 0
+    hash_profile: {strategy: sglang, algorithm: sha256_raw, index_projection: first64_be}
+    sglang_hicache:
+      key_prefix: Qwen-Qwen3.6-35B-A3B
+      kv_suffixes: ["_0_k", "_0_v"]
+      checkpoint_suffixes: ["_0_temporal", "_0_conv_0"]
+```
+
+The key format is `<key_prefix>_<64 hexadecimal digits><suffix>`. Use the
+physical prefix including any backend tag. List **all** required objects
+across ranks and stages in the two arrays. For example, with two tensor
+parallel ranks and the same layout on each rank, append `_1_k` and `_1_v`
+to `kv_suffixes` and `_1_temporal` and `_1_conv_0` to `checkpoint_suffixes`.
+The inventory is a deployment assertion. A partially written page cannot
+tell Conductor which objects have yet to arrive. Reconfigure the inventory
+when changing topology or storage format.
+
+The master can omit `model_name` and `block_size` in this mode. The declared
+publisher, tenant and exact key namespace identify the context. Conflicting
+assertions are rejected. This mode supports `sglang` without LoRA. It does
+not infer sliding-window, compressed or draft layouts.
+
+A prefix ending at page N needs every KV object on pages 1 through N and
+every checkpoint object **at N**. Removing a required object retracts
+affected prefixes immediately. Only Store objects contribute to `cpu_share`
+and `disk`. Native SGLang page events omit independent checkpoint transitions,
+so `device` and `cpu_local` stay zero for this layout, even when a reader
+has local state. For Qwen3.6-35B-A3B with SGLang, an undeclared layout
+returns zero instead of inferring a hit from KV pages alone.
+
+The query measures the supplied prefix. When the engine must run a forward
+pass on the last input token, query the tokens preceding it. Subscribe before
+warming the Store. Objects that predate the subscription are invisible until
+the master publishes a new event for them.

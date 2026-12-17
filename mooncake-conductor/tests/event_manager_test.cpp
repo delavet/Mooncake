@@ -3280,6 +3280,138 @@ TEST(ParseConfig, ExplicitInstanceIdSupportsMultipleStaticRanks) {
     std::remove(path.c_str());
 }
 
+TEST(ParseConfig, SglangStoreRequiresEveryShardAndACompleteCheckpoint) {
+    ConfigEnvGuard guard;
+    const auto path = ::testing::TempDir() + "conductor_sglang_hicache.json";
+    guard.SetPath(path);
+    auto engine = SglangScopeService("p0");
+    const auto store = MooncakeService(engine);
+    Json::Value config;
+    auto& entry = config["kvevent_instance"]["store"];
+    entry = ServiceJson(store);
+    auto& layout = entry["sglang_hicache"];
+    layout["key_prefix"] = "physical-model";
+    for (auto suffix : {"_0_k", "_0_v", "_1_k", "_1_v"})
+        layout["kv_suffixes"].append(suffix);
+    for (auto suffix : {"_0_conv_0", "_0_temporal", "_1_conv_0", "_1_temporal"})
+        layout["checkpoint_suffixes"].append(suffix);
+    std::ofstream(path) << config;
+    int port = 0, rpc = 0;
+    const auto services =
+        mooncake::conductor::kvevent::ParseConfig(&port, &rpc);
+    std::remove(path.c_str());
+    ASSERT_EQ(services.size(), 1u);
+    ASSERT_TRUE(services.front().sglang_hicache);
+    const auto context = ContextFor(engine);
+    EventManager manager({}, 0, 0, 0,
+                         {{context, *services.front().sglang_hicache}});
+    ASSERT_TRUE(EventManagerTestPeer::Register(manager, store).first);
+    ASSERT_TRUE(EventManagerTestPeer::Register(manager, engine).first);
+    auto handler = EventManagerTestPeer::HandlerFor(
+        manager,
+        MakeServiceKey(store.instance_id, store.tenant_id, store.dp_rank));
+    ASSERT_NE(handler, nullptr);
+    auto local = EventManagerTestPeer::HandlerFor(
+        manager,
+        MakeServiceKey(engine.instance_id, engine.tenant_id, engine.dp_rank));
+    ASSERT_NE(local, nullptr);
+
+    const auto tokens = Sequence(1, 12);
+    std::string error;
+    const auto strategy = CreateHashStrategy(
+        engine.hash_profile, &error,
+        mooncake::conductor::prefixindex::HashDomain::kSglangStorage);
+    ASSERT_NE(strategy, nullptr) << error;
+    std::vector<HashBlock> hashes;
+    ASSERT_EQ(strategy->Compute(context, tokens, std::nullopt, &hashes), "");
+    ASSERT_EQ(hashes.size(), 3u);
+    auto object = [&](size_t page, const std::string& suffix) {
+        // Native Master may omit model, page size and sequence hashes.
+        MooncakeStoredEvent event;
+        event.fields.backend_id = "master";
+        event.fields.medium = "CPU";
+        event.fields.tenant_id = store.tenant_id;
+        event.object.object_key = "physical-model_" +
+                                  mooncake::conductor::prefixindex::DigestToHex(
+                                      hashes.at(page).digest) +
+                                  suffix;
+        return event;
+    };
+    auto send = [&](MooncakeEvent event) {
+        EXPECT_EQ(DispatchMooncake(*handler, store, {std::move(event)}), "");
+    };
+    auto query = [&] {
+        return manager.GetIndexer()
+            ->Query(context, tokens)
+            .at(engine.instance_id);
+    };
+    mooncake::conductor::zmq::SglangStoredEvent pages;
+    pages.block_size = engine.block_size;
+    pages.medium = "GPU";
+    for (const auto& hash : hashes)
+        pages.block_hashes.push_back(hash.projected.value);
+    ASSERT_EQ(DispatchSglang(*local, engine, {pages}), "");
+    EXPECT_EQ(query().device, 0);
+    for (size_t i = 0; i < hashes.size(); ++i)
+        for (auto suffix : {"_0_k", "_0_v", "_1_k", "_1_v"})
+            send(object(i, suffix));
+    EXPECT_EQ(query().cpu_share, 0);
+    // Sparse state at pages 1 and 3. Page 2 needs no checkpoint.
+    for (auto suffix : {"_0_conv_0", "_0_temporal", "_1_conv_0", "_1_temporal"})
+        send(object(0, suffix));
+    EXPECT_EQ(query().cpu_share, 4);
+    for (auto suffix : {"_0_conv_0", "_0_temporal", "_1_conv_0"})
+        send(object(2, suffix));
+    EXPECT_EQ(query().cpu_share, 4);
+    auto conflicting = object(2, "_1_temporal");
+    conflicting.fields.block_size = 8;
+    send(conflicting);
+    conflicting = object(2, "_1_temporal");
+    conflicting.fields.tenant_id = "other";
+    send(conflicting);
+    conflicting = object(2, "_1_temporal");
+    conflicting.fields.model_name = "other";
+    send(conflicting);
+    EXPECT_EQ(query().cpu_share, 4);
+    auto last = object(2, "_1_temporal");
+    send(last);
+    send(last);
+    EXPECT_EQ(query().cpu_share, 12);
+    EXPECT_EQ(query().device, 0);
+    send(MooncakeRemoved(last));
+    EXPECT_EQ(query().cpu_share, 4);
+    send(last);
+    send(MooncakeRemoved(object(1, "_1_v")));
+    EXPECT_EQ(query().cpu_share, 4);
+    send(object(1, "_1_v"));
+    EXPECT_EQ(query().cpu_share, 12);
+    handler->OnSourceStale("store", MetadataFor(store), "gap");
+    EXPECT_EQ(query().cpu_share, 0);
+}
+
+TEST(ParseConfig, RejectsAmbiguousSglangStoreInventory) {
+    ConfigEnvGuard guard;
+    const auto path =
+        ::testing::TempDir() + "conductor_bad_sglang_hicache.json";
+    guard.SetPath(path);
+    Json::Value config;
+    auto& entry = config["kvevent_instance"]["store"];
+    entry = ServiceJson(MooncakeService(SglangScopeService("p0")));
+    auto& layout = entry["sglang_hicache"];
+    layout["key_prefix"] = "physical";
+    layout["kv_suffixes"].append("_0_k");
+    layout["checkpoint_suffixes"].append("_0_k");
+    std::ofstream(path) << config;
+    EXPECT_EXIT(
+        {
+            int http = 0;
+            int rpc = 0;
+            mooncake::conductor::kvevent::ParseConfig(&http, &rpc);
+        },
+        ::testing::ExitedWithCode(1), "Invalid sglang_hicache");
+    std::remove(path.c_str());
+}
+
 TEST(ParseConfig, SglangSeedMayBeOmittedWithoutWeakeningVllm) {
     ConfigEnvGuard guard;
     const auto path = ::testing::TempDir() + "conductor_sglang_seed.json";

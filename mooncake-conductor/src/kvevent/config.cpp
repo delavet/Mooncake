@@ -9,7 +9,9 @@
 #include <cstdlib>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <set>
+#include <utility>
 
 #include "conductor/common/utils.h"
 #include "conductor/prefixindex/hash_strategy.h"
@@ -151,6 +153,57 @@ bool JsonInt64(const Json::Value& value, int64_t* out) {
         return true;
     }
     return false;
+}
+
+// The publisher reports individual object transitions, not the set of objects
+// that must exist. Never infer this set from the first observed page: it may
+// still be in flight or may come from only one TP rank.
+std::optional<prefixindex::SourceLayout> ParseSglangHiCache(
+    const Json::Value& value, const common::ServiceConfig& service) {
+    using namespace prefixindex;
+    if (service.publisher_kind != common::PublisherKind::kMooncake ||
+        service.hash_profile.strategy != "sglang" ||
+        !service.lora_name.empty() || !value.isObject() || value.size() != 3 ||
+        !value["key_prefix"].isString() ||
+        value["key_prefix"].asString().empty())
+        return std::nullopt;
+
+    const auto prefix = value["key_prefix"].asString() + "_";
+    auto layout = std::make_shared<CacheLayout>();
+    layout->id = "sglang-hicache/" + prefix;
+    layout->hash_unit_tokens = service.block_size;
+    layout->alignment_tokens = service.block_size;
+    layout->hash_domains = {HashDomain::kSglangStorage};
+
+    SourceLayout binding;
+    binding.source = LayoutSource::kMooncake;
+    binding.hash_domain = HashDomain::kSglangStorage;
+    binding.storage_domain = service.endpoint;
+    std::set<std::string> suffixes;
+    for (const auto& [field, match] :
+         {std::pair{"kv_suffixes", MatchPolicy::kDense},
+          std::pair{"checkpoint_suffixes", MatchPolicy::kCheckpoint}}) {
+        const auto& parts = value[field];
+        if (!parts.isArray() || parts.empty()) return std::nullopt;
+        CacheGroupLayout group;
+        group.id = field;
+        group.match = match;
+        group.block_tokens = service.block_size;
+        group.alignment_tokens = service.block_size;
+        group.parts.clear();
+        for (const auto& part : parts) {
+            if (!part.isString()) return std::nullopt;
+            auto suffix = part.asString();
+            if (!suffix.starts_with('_') || !suffixes.insert(suffix).second)
+                return std::nullopt;
+            binding.objects.push_back(
+                {prefix, suffix, layout->groups.size(), group.parts.size()});
+            group.parts.push_back(std::move(suffix));
+        }
+        layout->groups.push_back(std::move(group));
+    }
+    binding.layout = std::move(layout);
+    return binding;
 }
 
 bool ParseHashProfile(const Json::Value& raw,
@@ -353,8 +406,16 @@ std::vector<StaticServiceConfig> ParseConfig(int* http_server_port,
                 raw.isMember("engine_http_base_url")) {
                 engine_http_base_url = JsonString(raw, "engine_http_base_url");
             }
-            services.push_back(
-                {std::move(svc), std::move(engine_http_base_url)});
+            std::optional<prefixindex::SourceLayout> hicache;
+            if (raw.isMember("sglang_hicache")) {
+                hicache = ParseSglangHiCache(raw["sglang_hicache"], svc);
+                if (!hicache) {
+                    LOG(ERROR) << "Invalid sglang_hicache stream_key=" << name;
+                    std::exit(1);
+                }
+            }
+            services.push_back({std::move(svc), std::move(engine_http_base_url),
+                                std::move(hicache)});
         }
     }
 

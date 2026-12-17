@@ -11,6 +11,7 @@
 
 #include "conductor/common/utils.h"
 #include "conductor/kvevent/config.h"
+#include "conductor/kvevent/conductor_service.h"
 #include "conductor/kvevent/engine_version.h"
 #include "conductor/kvevent/event_manager.h"
 #include "conductor/prefixindex/prefix_indexer.h"
@@ -61,13 +62,24 @@ int main(int argc, char** argv) {
     const auto versions =
         mooncake::conductor::kvevent::ProbeEngineVersions(config);
     std::vector<mooncake::conductor::common::ServiceConfig> services;
+    mooncake::conductor::kvevent::EventManager::StoreLayouts layouts;
     services.reserve(config.size());
     for (auto& entry : config) {
+        if (entry.sglang_hicache) {
+            const auto context =
+                mooncake::conductor::kvevent::ContextFromService(entry.service);
+            if (!layouts.emplace(context, std::move(*entry.sglang_hicache))
+                     .second) {
+                LOG(ERROR) << "Duplicate SGLang HiCache layout for "
+                           << context.model_name;
+                return 1;
+            }
+        }
         services.push_back(std::move(entry.service));
     }
     mooncake::conductor::kvevent::EventManager manager(
         std::move(services), http_server_port, rpc_server_port,
-        max_blocks_per_context);
+        max_blocks_per_context, std::move(layouts));
 
     if (!manager.StartHTTPServer()) {
         LOG(ERROR) << "Failed to start HTTP server";
