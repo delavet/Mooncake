@@ -173,6 +173,25 @@ std::string KVEventHandler::HandleGroupedVllmRemoved(
     return manager_->GetIndexer()->RemoveGrouped(mutation);
 }
 
+std::string KVEventHandler::HandleSglangCheckpoint(
+    const zmq::SglangCheckpointEvent& event) {
+    if (!layout_.layout ||
+        !layout_.layout->local_checkpoint_events.value_or(false))
+        return "";
+    const auto tier = EngineTier(event.medium, layout_);
+    if (!tier ||
+        (*tier != StorageTier::kDevice && *tier != StorageTier::kCpuLocal))
+        return "invalid checkpoint tier";
+    GroupMutation mutation{.context = Context(service_),
+                           .group = layout_.groups.at(1),
+                           .tier = *tier,
+                           .owner = Owner(service_),
+                           .hash_domain = layout_.hash_domain};
+    for (auto hash : event.block_hashes) mutation.prefixes.push_back({hash});
+    return event.stored ? manager_->GetIndexer()->StoreGrouped(mutation)
+                        : manager_->GetIndexer()->RemoveGrouped(mutation);
+}
+
 std::string KVEventHandler::HandleGroupedSglangStored(
     const zmq::SglangStoredEvent& event) {
     const auto tier = EngineTier(event.medium, layout_);

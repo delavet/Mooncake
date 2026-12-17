@@ -237,12 +237,14 @@ std::map<std::string, CacheHitResult> HybridIndex::Query(
     std::map<std::string, CacheHitResult> results;
     std::shared_lock layout_lock(state.mutex);
     const auto layout = layout_;
+    const bool estimated = layout->local_checkpoint_events == false;
     // Requires the state lock. A complete required group cannot be present
     // in an empty index, so cold queries need no token hashing at all.
     const auto zero_results = [&]() {
         for (const auto& [instance, ranks] : state.instance_ranks) {
             if (filter && *filter != instance) continue;
             auto& result = results[instance];
+            if (estimated) result.local_kv_estimate = 0;
             for (auto rank : ranks) {
                 result.rank_matches.emplace(rank, RankCacheHitResult{});
                 result.dp.emplace(rank, 0);
@@ -340,6 +342,7 @@ std::map<std::string, CacheHitResult> HybridIndex::Query(
     for (const auto& [instance, ranks] : state.instance_ranks) {
         if (filter && *filter != instance) continue;
         auto& result = results[instance];
+        if (estimated) result.local_kv_estimate = 0;
         for (auto rank : ranks) {
             const auto reader = readers_.find({instance, rank});
             if (reader == readers_.end()) continue;
@@ -368,9 +371,16 @@ std::map<std::string, CacheHitResult> HybridIndex::Query(
                     if (group.match == MatchPolicy::kCheckpoint ||
                         (i + 1) % stride == 0) {
                         for (const auto& [domain, chain] : hashes) {
-                            available |=
+                            auto mask =
                                 Presence(chain[i].projected, domain, slot,
                                          instance, rank, reader->second);
+                            // Keep both chains independent: a local page must
+                            // never fill a hole in a Store checkpoint or vice
+                            // versa.
+                            if (layout->local_checkpoint_events.has_value() &&
+                                domain == HashDomain::kSglangEvent)
+                                mask &= 0x03;
+                            available |= mask;
                         }
                     }
                     if (group.match == MatchPolicy::kCheckpoint) {
@@ -379,6 +389,9 @@ std::map<std::string, CacheHitResult> HybridIndex::Query(
                     } else if ((i + 1) % stride == 0) {
                         if (group.match == MatchPolicy::kDense) {
                             dense &= available;
+                            if (estimated && (dense & 0x02))
+                                result.local_kv_estimate = std::max(
+                                    *result.local_kv_estimate, boundary);
                             valid = dense;
                         } else {
                             const size_t required =
@@ -406,6 +419,12 @@ std::map<std::string, CacheHitResult> HybridIndex::Query(
                 for (size_t tier = 0; tier < longest.size(); ++tier) {
                     if (joint[i] & (1U << tier)) longest[tier] = boundary;
                 }
+            }
+            if (layout->local_checkpoint_events.has_value()) {
+                // Convert independent local and Store hits back to cumulative
+                // tiers.
+                longest[2] = std::max(longest[1], longest[2]);
+                longest[3] = std::max(longest[2], longest[3]);
             }
             RankCacheHitResult matched{longest[0], longest[1], longest[2],
                                        longest[3]};

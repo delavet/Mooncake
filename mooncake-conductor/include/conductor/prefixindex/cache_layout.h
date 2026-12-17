@@ -44,6 +44,9 @@ struct CacheLayout {
     std::vector<HashDomain> hash_domains{HashDomain::kRaw};
     std::optional<std::string> sglang_extra_key;
     std::vector<CacheGroupLayout> groups;
+    // A HiCache Store and an engine maintain independent recoverable chains.
+    // Without checkpoint events, dense local pages are only a routing hint.
+    std::optional<bool> local_checkpoint_events;
     // Nonempty when existing producer metadata cannot certify the deployment's
     // complete recovery layout. Such contexts return zero hits, never ordinary
     // Full-attention hits inferred from a subset of the required components.

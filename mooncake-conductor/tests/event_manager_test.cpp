@@ -3387,6 +3387,48 @@ TEST(ParseConfig, SglangStoreRequiresEveryShardAndACompleteCheckpoint) {
     EXPECT_EQ(query().cpu_share, 12);
     handler->OnSourceStale("store", MetadataFor(store), "gap");
     EXPECT_EQ(query().cpu_share, 0);
+
+    // With only native events, pages are a hint and cannot certify a hit.
+    EXPECT_EQ(query().local_kv_estimate, 12);
+    using mooncake::conductor::zmq::SglangCheckpointEvent;
+    SglangCheckpointEvent checkpoint{{pages.block_hashes.back()}, "GPU", true};
+    ASSERT_EQ(DispatchSglang(*local, engine, {checkpoint}), "");
+    EXPECT_EQ(query().device, 0);
+    layout["local_checkpoint_events"] = true;
+    std::ofstream(path) << config;
+    const auto augmented =
+        mooncake::conductor::kvevent::ParseConfig(&port, &rpc);
+    std::remove(path.c_str());
+    ASSERT_EQ(augmented.size(), 1u);
+    EventManager exact({}, 0, 0, 0,
+                       {{context, *augmented.front().sglang_hicache}});
+    ASSERT_TRUE(EventManagerTestPeer::Register(exact, engine).first);
+    auto reader = EventManagerTestPeer::HandlerFor(
+        exact,
+        MakeServiceKey(engine.instance_id, engine.tenant_id, engine.dp_rank));
+    ASSERT_NE(reader, nullptr);
+    auto hit = [&] {
+        return exact.GetIndexer()
+            ->Query(context, tokens)
+            .at(engine.instance_id);
+    };
+    ASSERT_EQ(DispatchSglang(*reader, engine, {pages}), "");
+    EXPECT_FALSE(hit().local_kv_estimate);
+    EXPECT_EQ(hit().device, 0);
+    SglangCheckpointEvent first{{pages.block_hashes.front()}, "GPU", true};
+    ASSERT_EQ(DispatchSglang(*reader, engine, {first, checkpoint}), "");
+    EXPECT_EQ(hit().device, 12);
+    EXPECT_EQ(hit().cpu_share, 12);
+    checkpoint.stored = false;
+    ASSERT_EQ(DispatchSglang(*reader, engine, {checkpoint}), "");
+    EXPECT_EQ(hit().device, 4);
+    checkpoint.medium = "CPU";
+    checkpoint.stored = true;
+    ASSERT_EQ(DispatchSglang(*reader, engine, {checkpoint}), "");
+    EXPECT_EQ(hit().device, 4);
+    EXPECT_EQ(hit().cpu_local, 12);
+    reader->OnSourceStale("local", MetadataFor(engine), "gap");
+    EXPECT_EQ(hit().cpu_local, 0);
 }
 
 TEST(ParseConfig, RejectsAmbiguousSglangStoreInventory) {

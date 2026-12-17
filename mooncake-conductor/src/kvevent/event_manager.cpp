@@ -626,7 +626,11 @@ bool ParseServiceConfigRequest(const msgpack::object_map& body,
 
 void PackCacheHitResult(MsgpackPacker& packer,
                         const prefixindex::CacheHitResult& result) {
-    packer.pack_map(7);
+    packer.pack_map(result.local_kv_estimate ? 8 : 7);
+    if (result.local_kv_estimate) {
+        packer.pack("local_kv_estimate");
+        packer.pack(*result.local_kv_estimate);
+    }
     packer.pack("longest_matched");
     packer.pack(result.longest_match_tokens);
     packer.pack("dp");
@@ -985,6 +989,10 @@ std::pair<bool, std::string> EventManager::SubscribeToService(
         } else if (svc.publisher_kind == common::PublisherKind::kSglang) {
             layout = {};
             layout.layout = store.layout;
+            layout.hash_domain = prefixindex::HashDomain::kSglangEvent;
+            layout.groups.emplace(0, 0);
+            if (store.layout->local_checkpoint_events.value_or(false))
+                layout.groups.emplace(1, 1);
             layout.source = prefixindex::LayoutSource::kSglang;
             layout.readable_domains.insert(store.storage_domain);
         } else {

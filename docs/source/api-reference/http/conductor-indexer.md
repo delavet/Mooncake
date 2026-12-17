@@ -414,10 +414,27 @@ not infer sliding-window, compressed or draft layouts.
 
 A prefix ending at page N needs every KV object on pages 1 through N and
 every checkpoint object **at N**. Removing a required object retracts
-affected prefixes immediately. Only Store objects contribute to `cpu_share`
-and `disk`. Native SGLang page events omit independent checkpoint transitions,
-so `device` and `cpu_local` stay zero for this layout, even when a reader
-has local state. For Qwen3.6-35B-A3B with SGLang, an undeclared layout
+affected prefixes immediately. Local and Store completeness are checked independently.
+A local page cannot cover a hole in the Store chain. Reported tiers are
+cumulative, so a confirmed local hit also counts toward `cpu_share`.
+
+Native SGLang page events give a scheduling hint. By default the HTTP
+`/query` response includes `local_kv_estimate` in tokens for this layout.
+It counts contiguous local KV pages even when the reader lacks a checkpoint
+at the end of the prefix. Use this estimate for routing only. The confirmed
+local tiers (`device` and `cpu_local`) stay zero.
+
+For engines publishing checkpoint transitions, set `local_checkpoint_events:
+true` under `sglang_hicache`. All readers must publish `CheckpointStored`
+and `CheckpointRemoved` in the same event stream as `BlockStored`. Use the
+native tagged MessagePack map, `block_hashes` containing the signed end-page
+hash of each changed checkpoint, and `medium` set to `GPU` or `CPU`. Publish
+a removal even if the KV pages remain available. `AllBlocksCleared` clears
+both groups. In this mode queries omit `local_kv_estimate` and report only
+prefixes with both the KV pages and a checkpoint at the final boundary.
+A missing checkpoint event yields no confirmed hit at that boundary.
+
+For Qwen3.6-35B-A3B with SGLang, an undeclared layout
 returns zero instead of inferring a hit from KV pages alone.
 
 The query measures the supplied prefix. When the engine must run a forward
