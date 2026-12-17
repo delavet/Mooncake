@@ -68,6 +68,13 @@ const ModelCacheSpec* FindModelCacheSpec(std::string_view model_name) {
 
 SourceLayout ResolveModelLayout(const common::ServiceConfig& service) {
     const auto* model = FindModelCacheSpec(service.model_name);
+    // Native SGLang page events omit Qwen's independent recurrent state.
+    // Leave other producers and ordinary Qwen models on their existing paths.
+    constexpr ModelCacheSpec qwen{"Qwen3.6-35B-A3B", true, false, false};
+    const bool sglang = service.hash_profile.strategy == "sglang" ||
+                        service.hash_profile.strategy == "sglang_bigram";
+    if (sglang && NormalizeModelName(service.model_name) == "qwen3635ba3b")
+        model = &qwen;
     if (!model || !model->RequiresGroupedMatching()) return {};
 
     auto layout = std::make_shared<CacheLayout>();
@@ -76,8 +83,6 @@ SourceLayout ResolveModelLayout(const common::ServiceConfig& service) {
     // a different hash chain from physical compression ratios or page sizes.
     layout->hash_unit_tokens = service.block_size;
     layout->alignment_tokens = service.block_size;
-    const bool sglang = service.hash_profile.strategy == "sglang" ||
-                        service.hash_profile.strategy == "sglang_bigram";
     if (sglang)
         layout->hash_domains = {HashDomain::kSglangStorage,
                                 HashDomain::kSglangEvent};

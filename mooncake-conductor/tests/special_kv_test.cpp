@@ -367,6 +367,20 @@ TEST(CacheLayouts, UnknownAndDenseModelsKeepOrdinaryPrefixMatching) {
     }
 }
 
+TEST(CacheLayouts, SglangQwenNeedsCheckpointInventoryEvenWithoutStore) {
+    auto service = Service(PublisherKind::kSglang);
+    service.model_name = "Qwen/Qwen3.6-35B-A3B";
+    for (auto kind : {PublisherKind::kSglang, PublisherKind::kMooncake}) {
+        service.publisher_kind = kind;
+        const auto binding = ResolveModelLayout(service);
+        ASSERT_NE(binding.layout, nullptr);
+        EXPECT_FALSE(binding.layout->unavailable_reason.empty());
+    }
+    service.hash_profile = Profile();
+    service.publisher_kind = PublisherKind::kVllm;
+    EXPECT_EQ(ResolveModelLayout(service).layout, nullptr);
+}
+
 TEST(CacheLayouts, KnownSpecialModelsDoNotGuessMissingDeploymentLayout) {
     for (auto publisher : {PublisherKind::kVllm, PublisherKind::kSglang,
                            PublisherKind::kMooncake}) {
