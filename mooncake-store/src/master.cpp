@@ -264,7 +264,7 @@ DEFINE_string(kv_events_lora_name, "",
 DEFINE_uint32(kv_events_block_size, 0,
               "Deprecated: not emitted on events; use indexer POST /register");
 DEFINE_uint32(kv_events_dp_rank, 0,
-              "Deprecated: not emitted on events; use indexer POST /register");
+              "DP rank published on KV event batches and individual events");
 DEFINE_bool(kv_events_emit_legacy_compat, true,
             "Include vLLM/SGLang-compatible type/block_hashes fields");
 DEFINE_bool(kv_events_emit_object_key, true,

@@ -278,7 +278,7 @@ void KvEventPublisher::PublishBatch(const std::vector<PendingEvent>& batch) {
             packer.pack(legacy_type);
         }
         // Per-block envelope fields unknown to the storage pool are omitted
-        // (nil). Indexer registration supplies model/block_size/dp_rank.
+        // (nil). Indexer registration supplies model/block_size.
         packer.pack("model_name");
         packer.pack_nil();
         packer.pack("block_size");
@@ -296,7 +296,7 @@ void KvEventPublisher::PublishBatch(const std::vector<PendingEvent>& batch) {
         packer.pack("medium");
         PackOptionalString(packer, item.pending.medium);
         packer.pack("dp_rank");
-        packer.pack_nil();
+        packer.pack(config_.dp_rank);
 
         if (config_.emit_object_key) {
             packer.pack("object_key");
@@ -339,8 +339,8 @@ void KvEventPublisher::PublishBatch(const std::vector<PendingEvent>& batch) {
         }
     }
 
-    // Batch-level dp_rank; storage pool has no DP context (0).
-    packer.pack(static_cast<uint32_t>(0));
+    // The batch and its events identify the same publisher.
+    packer.pack(config_.dp_rank);
 
     const uint64_t seq = next_zmq_sequence_.fetch_add(1);
     const uint64_t seq_be = htobe64(seq);

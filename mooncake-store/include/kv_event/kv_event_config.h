@@ -7,7 +7,7 @@ namespace mooncake {
 
 // Publisher transport/identity for the optional KV Events ZMQ socket (RFC
 // #1527). Semantic block fields (model_name, block_size, lora_name,
-// parent_hash, token_ids, dp_rank) belong on each event payload, not here — see
+// parent_hash, token_ids) belong on each event payload, not here — see
 // https://docs.nvidia.com/dynamo/kv-managers/kv-events-for-custom-engines
 struct KvEventConfig {
     bool enabled{false};
@@ -24,12 +24,14 @@ struct KvEventConfig {
     uint32_t queue_capacity{65536};
 
     // Deprecated: not stamped on events. Indexer registration supplies model,
-    // block_size, dp_rank, and hash namespace for the Mooncake publisher.
+    // block_size, and hash namespace for the Mooncake publisher.
     std::string model_name;
     std::string tenant_id{"default"};
     std::string additional_salt;
     std::string lora_name;
     uint32_t block_size{0};
+
+    // Published on both the batch and individual events.
     uint32_t dp_rank{0};
 };
 

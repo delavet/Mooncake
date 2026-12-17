@@ -85,6 +85,7 @@ TEST(KvEventPublisherTest, PublishesSglangObjectKeyOverZmq) {
 
     KvEventConfig config;
     config.enabled = true;
+    config.dp_rank = 3;
     config.bind_endpoint = endpoint;
     config.backend_id = "mooncake-test";
     config.emit_object_key = true;
@@ -117,6 +118,7 @@ TEST(KvEventPublisherTest, PublishesSglangObjectKeyOverZmq) {
     ASSERT_EQ(root.type, msgpack::type::ARRAY);
     ASSERT_EQ(root.via.array.size, 3u);
 
+    ASSERT_EQ(root.via.array.ptr[2].as<uint32_t>(), config.dp_rank);
     const auto& events = root.via.array.ptr[1];
     ASSERT_EQ(events.type, msgpack::type::ARRAY);
     ASSERT_EQ(events.via.array.size, 1u);
@@ -124,6 +126,7 @@ TEST(KvEventPublisherTest, PublishesSglangObjectKeyOverZmq) {
     const auto& event = events.via.array.ptr[0];
     ASSERT_EQ(event.type, msgpack::type::MAP);
 
+    bool has_dp_rank = false;
     bool has_object_key = false;
     bool has_group_id = false;
     bool has_empty_seq_hashes = false;
@@ -154,6 +157,9 @@ TEST(KvEventPublisherTest, PublishesSglangObjectKeyOverZmq) {
         } else if (field == "backend_id") {
             ASSERT_EQ(val.type, msgpack::type::STR);
             backend_id = std::string(val.via.str.ptr, val.via.str.size);
+        } else if (field == "dp_rank") {
+            EXPECT_EQ(val.as<uint32_t>(), config.dp_rank);
+            has_dp_rank = true;
         } else if (field == "tenant_id") {
             ASSERT_EQ(val.type, msgpack::type::STR);
             tenant_id = std::string(val.via.str.ptr, val.via.str.size);
@@ -163,6 +169,7 @@ TEST(KvEventPublisherTest, PublishesSglangObjectKeyOverZmq) {
     EXPECT_EQ(event_type, "stored");
     EXPECT_EQ(backend_id, "mooncake-test");
     EXPECT_EQ(tenant_id, "tenant-a");
+    EXPECT_TRUE(has_dp_rank);
     EXPECT_TRUE(has_object_key);
     EXPECT_TRUE(has_group_id);
     EXPECT_TRUE(has_empty_seq_hashes);
