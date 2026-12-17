@@ -3431,6 +3431,147 @@ TEST(ParseConfig, SglangStoreRequiresEveryShardAndACompleteCheckpoint) {
     EXPECT_EQ(hit().cpu_local, 0);
 }
 
+TEST(ParseConfig, SglangPagesWithIndexerOrTrailingState) {
+    ConfigEnvGuard guard;
+    const auto path = ::testing::TempDir() + "conductor_sglang_pools.json";
+    guard.SetPath(path);
+    for (const bool window : {false, true}) {
+        auto engine = SglangScopeService("p0");
+        engine.model_name = window ? "DeepSeek-V4-Flash" : "GLM-5.2";
+        const auto store = MooncakeService(engine);
+        Json::Value config;
+        auto& entry = config["kvevent_instance"]["store"];
+        entry = ServiceJson(store);
+        auto& layout = entry["sglang_hicache"];
+        layout["key_prefix"] = "physical";
+        layout["checkpoint_suffixes"] = Json::Value(Json::arrayValue);
+        const auto* kv = window ? "__deepseek_v4_c4" : "__k";
+        const auto* index = window ? "__deepseek_v4_c4_indexer" : "__indexer";
+        layout["kv_suffixes"].append(kv);
+        layout["kv_suffixes"].append(index);
+        if (window) {
+            layout["swa_suffixes"].append("__swa");
+            layout["swa_suffixes"].append("__deepseek_v4_c4_state");
+            layout["swa_trailing_pages"] = 2;
+        }
+        std::ofstream(path) << config;
+        int port = 0, rpc = 0;
+        const auto services =
+            mooncake::conductor::kvevent::ParseConfig(&port, &rpc);
+        std::remove(path.c_str());
+        ASSERT_EQ(services.size(), 1u);
+        ASSERT_TRUE(services.front().sglang_hicache);
+        const auto context = ContextFor(engine);
+        EventManager manager({}, 0, 0, 0,
+                             {{context, *services.front().sglang_hicache}});
+        ASSERT_TRUE(EventManagerTestPeer::Register(manager, engine).first);
+        ASSERT_TRUE(EventManagerTestPeer::Register(manager, store).first);
+        auto handler = [&](const ServiceConfig& service) {
+            return EventManagerTestPeer::HandlerFor(
+                manager, MakeServiceKey(service.instance_id, service.tenant_id,
+                                        service.dp_rank));
+        };
+        const auto tokens = Sequence(1, 12);
+        std::string error;
+        const auto strategy = CreateHashStrategy(
+            engine.hash_profile, &error,
+            mooncake::conductor::prefixindex::HashDomain::kSglangStorage);
+        ASSERT_NE(strategy, nullptr) << error;
+        std::vector<HashBlock> hashes;
+        ASSERT_EQ(strategy->Compute(context, tokens, std::nullopt, &hashes),
+                  "");
+        ASSERT_EQ(hashes.size(), 3u);
+        auto query = [&] {
+            return manager.GetIndexer()
+                ->Query(context, tokens)
+                .at(engine.instance_id);
+        };
+        mooncake::conductor::zmq::SglangStoredEvent pages;
+        pages.block_size = engine.block_size;
+        pages.medium = "GPU";
+        for (const auto& hash : hashes)
+            pages.block_hashes.push_back(hash.projected.value);
+        ASSERT_EQ(DispatchSglang(*handler(engine), engine, {pages}), "");
+        EXPECT_EQ(query().local_kv_estimate, 12);
+        EXPECT_EQ(query().cpu_share, 0);
+        auto update = [&](size_t page, const char* suffix, bool add = true) {
+            MooncakeStoredEvent event;
+            event.fields.backend_id = "master";
+            event.fields.medium = "CPU";
+            event.fields.tenant_id = store.tenant_id;
+            event.object.object_key =
+                "physical_" +
+                mooncake::conductor::prefixindex::DigestToHex(
+                    hashes.at(page).digest) +
+                suffix;
+            MooncakeEvent mutation =
+                add ? MooncakeEvent(event)
+                    : MooncakeEvent(MooncakeRemoved(event));
+            EXPECT_EQ(
+                DispatchMooncake(*handler(store), store, {std::move(mutation)}),
+                "");
+        };
+        for (size_t i = 0; i < 3; ++i) {
+            update(i, kv);
+            if (i != 1) update(i, index);
+        }
+        EXPECT_EQ(query().cpu_share, window ? 0 : 4);
+        update(1, index);
+        if (window) {
+            EXPECT_EQ(query().cpu_share, 0);
+            // No window objects at page 0. Pages 1 and 2 suffice for the last
+            // boundary.
+            for (size_t i : {1, 2}) {
+                update(i, "__swa");
+                update(i, "__deepseek_v4_c4_state");
+            }
+            EXPECT_EQ(query().cpu_share, 12);
+            update(1, "__deepseek_v4_c4_state", false);
+            EXPECT_EQ(query().cpu_share, 0);
+            update(1, "__deepseek_v4_c4_state");
+        }
+        EXPECT_EQ(query().cpu_share, 12);
+        update(0, index, false);
+        EXPECT_EQ(query().cpu_share, 0);
+        EXPECT_EQ(query().local_kv_estimate, 12);
+    }
+}
+
+TEST(ParseConfig, RejectsIncompleteSglangStorePolicies) {
+    ConfigEnvGuard guard;
+    const auto path = ::testing::TempDir() + "conductor_incomplete_pools.json";
+    guard.SetPath(path);
+    Json::Value config;
+    auto& entry = config["kvevent_instance"]["store"];
+    entry = ServiceJson(MooncakeService(SglangScopeService("p0")));
+    auto& layout = entry["sglang_hicache"];
+    layout["key_prefix"] = "physical";
+    layout["kv_suffixes"].append("_0_k");
+    layout["checkpoint_suffixes"] = Json::Value(Json::arrayValue);
+    auto reject = [&] {
+        std::ofstream(path) << config;
+        EXPECT_EXIT(
+            {
+                int http = 0;
+                int rpc = 0;
+                mooncake::conductor::kvevent::ParseConfig(&http, &rpc);
+            },
+            ::testing::ExitedWithCode(1), "Invalid sglang_hicache");
+    };
+    layout["local_checkpoint_events"] = true;
+    reject();
+    layout.removeMember("local_checkpoint_events");
+    entry["modelname"] = "Qwen/Qwen3.6-35B-A3B";
+    reject();
+    entry["modelname"] = "DeepSeek-V4-Flash";
+    reject();
+    layout["swa_suffixes"].append("__swa");
+    reject();
+    layout["swa_trailing_pages"] = 0;
+    reject();
+    std::remove(path.c_str());
+}
+
 TEST(ParseConfig, RejectsAmbiguousSglangStoreInventory) {
     ConfigEnvGuard guard;
     const auto path =

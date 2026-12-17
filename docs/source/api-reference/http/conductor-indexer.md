@@ -368,9 +368,9 @@ replicas feed `disk`. Its `group_id` must be empty or `0`. A `cleared` event
 removes every object indexed for that `backend_id` and `tenant_id`. The master
 has no replay endpoint, so any sequence gap marks the stream stale.
 
-### SGLang HiCache with recurrent checkpoints
+### SGLang HiCache page, checkpoint and window layouts
 
-For a deployment with one dense KV group and one checkpoint group, set
+To require complete SGLang physical pages and optional state groups, set
 `sglang_hicache` on the **static Mooncake publisher**. Register each SGLang
 reader with the same tenant, model, page size and `sglang` hash profile.
 The following example uses a single tensor-parallel rank and one convolution
@@ -407,14 +407,62 @@ The inventory is a deployment assertion. A partially written page cannot
 tell Conductor which objects have yet to arrive. Reconfigure the inventory
 when changing topology or storage format.
 
+For a model with no recurrent state, explicitly declare
+`checkpoint_suffixes: []`. The `kv_suffixes` array lists **all** objects
+required on **every** page. This includes auxiliary objects such as a DSA
+indexer. Plain K/V and replicated MLA examples for one pipeline stage are
+shown below. Choose the declaration matching the actual Store keys.
+
+```yaml
+sglang_hicache:
+  key_prefix: physical-mha
+  kv_suffixes: ["_0_k", "_0_v"]
+  checkpoint_suffixes: []
+```
+
+```yaml
+sglang_hicache:
+  key_prefix: physical-mla-with-indexer
+  kv_suffixes: ["__k", "__indexer"]
+  checkpoint_suffixes: []
+```
+
+For sliding attention, put all objects required only in the retained tail
+in `swa_suffixes` and specify `swa_trailing_pages` in logical Store pages.
+Both fields must be present together. A boundary at page N requires the
+last `min(N, swa_trailing_pages)` consecutive pages of **each** tail part.
+An older eviction can therefore invalidate a short prefix while leaving a
+longer one reusable. The following is a small example of a compressed
+layout with no physical KV anchor. Real deployments can also have other
+compression ratios, scale objects, state pools, and per-stage suffixes.
+
+```yaml
+sglang_hicache:
+  key_prefix: physical-compressed
+  kv_suffixes: ["__deepseek_v4_c4", "__deepseek_v4_c4_indexer", "__deepseek_v4_c128"]
+  checkpoint_suffixes: []
+  swa_suffixes: ["__swa", "__deepseek_v4_c4_state", "__deepseek_v4_c4_indexer_state", "__deepseek_v4_c128_state"]
+  swa_trailing_pages: 2
+```
+
+Use the active SGLang Mooncake backend's `describe_l3_object_layout` if
+enabled. Map its `all_pages` entries to `kv_suffixes`, the Mamba final
+page to `checkpoint_suffixes`, and SWA and its dependent state to the
+tail above. Use the deployed page size and actual retained page count.
+Where SGLang disables layout export, verify the physical inventory across
+all participating ranks before configuring the publisher. This mapping
+requires a common logical page hash chain, at least one all-page object
+and a single SWA tail length. Checkpoint events on the local reader are
+supported only for a checkpoint layout without a separate SWA tail.
+
 The master can omit `model_name` and `block_size` in this mode. The declared
 publisher, tenant and exact key namespace identify the context. Conflicting
-assertions are rejected. This mode supports `sglang` without LoRA. It does
-not infer sliding-window, compressed or draft layouts.
+assertions are rejected. This mode supports `sglang` without LoRA.
 
-A prefix ending at page N needs every KV object on pages 1 through N and
-every checkpoint object **at N**. Removing a required object retracts
-affected prefixes immediately. Local and Store completeness are checked independently.
+A prefix ending at page N needs every dense object on pages 1 through N,
+every declared checkpoint object **at N**, and all required trailing objects.
+Removing a required object retracts affected prefixes immediately.
+Local and Store completeness are checked independently.
 A local page cannot cover a hole in the Store chain. Reported tiers are
 cumulative, so a confirmed local hit also counts toward `cpu_share`.
 

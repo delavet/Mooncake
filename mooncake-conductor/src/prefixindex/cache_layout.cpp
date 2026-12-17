@@ -66,15 +66,19 @@ const ModelCacheSpec* FindModelCacheSpec(std::string_view model_name) {
     return nullptr;
 }
 
+const ModelCacheSpec* FindSglangModelCacheSpec(std::string_view model_name) {
+    // SGLang page events omit independent recurrent state. Keep this
+    // constraint consistent for declared and undeclared deployments.
+    static constexpr ModelCacheSpec qwen{"Qwen3.6-35B-A3B", true, false, false};
+    if (NormalizeModelName(model_name) == "qwen3635ba3b") return &qwen;
+    return FindModelCacheSpec(model_name);
+}
+
 SourceLayout ResolveModelLayout(const common::ServiceConfig& service) {
-    const auto* model = FindModelCacheSpec(service.model_name);
-    // Native SGLang page events omit Qwen's independent recurrent state.
-    // Leave other producers and ordinary Qwen models on their existing paths.
-    constexpr ModelCacheSpec qwen{"Qwen3.6-35B-A3B", true, false, false};
     const bool sglang = service.hash_profile.strategy == "sglang" ||
                         service.hash_profile.strategy == "sglang_bigram";
-    if (sglang && NormalizeModelName(service.model_name) == "qwen3635ba3b")
-        model = &qwen;
+    const auto* model = sglang ? FindSglangModelCacheSpec(service.model_name)
+                               : FindModelCacheSpec(service.model_name);
     if (!model || !model->RequiresGroupedMatching()) return {};
 
     auto layout = std::make_shared<CacheLayout>();
