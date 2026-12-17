@@ -78,6 +78,9 @@ COPY . .
 # Stage 2: build a standalone KV-events-enabled Store Master
 ###############################################################################
 FROM source AS builder
+# The Store configures its Python extension targets even for a Master-only build.
+RUN apt-get update && apt-get install -y --no-install-recommends python3-pip && \
+    python3 -m pip install --no-cache-dir nanobind==3.0.1
 
 ARG CMAKE_BUILD_TYPE=Release
 ENV CXXFLAGS=-O1
