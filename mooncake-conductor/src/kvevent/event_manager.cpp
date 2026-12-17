@@ -757,9 +757,11 @@ std::string MakeServiceKey(const std::string& instance_id,
 
 EventManager::EventManager(std::vector<common::ServiceConfig> services,
                            int http_server_port, int rpc_server_port,
-                           size_t max_blocks_per_context)
+                           size_t max_blocks_per_context,
+                           StoreLayouts store_layouts)
     : indexer_(max_blocks_per_context),
       services_(std::move(services)),
+      store_layouts_(std::move(store_layouts)),
       http_server_port_(http_server_port),
       rpc_server_port_(rpc_server_port),
       service_(std::make_unique<ConductorService>(*this)) {}
@@ -969,6 +971,26 @@ std::pair<bool, std::string> EventManager::SubscribeToService(
     const std::string replay_endpoint = svc.replay_endpoint;
 
     auto layout = prefixindex::ResolveModelLayout(svc);
+    // Resolve before either side subscribes. Registration order and dynamic
+    // readers must not change the semantics of the same ContextKey.
+    if (auto it = store_layouts_.find(ContextFromService(svc));
+        it != store_layouts_.end()) {
+        const auto& store = it->second;
+        if (svc.hash_profile.strategy != "sglang")
+            return {false, "incompatible SGLang HiCache hash profile"};
+        if (svc.publisher_kind == common::PublisherKind::kMooncake) {
+            if (svc.endpoint != store.storage_domain)
+                return {false, "SGLang HiCache publisher endpoint mismatch"};
+            layout = store;
+        } else if (svc.publisher_kind == common::PublisherKind::kSglang) {
+            layout = {};
+            layout.layout = store.layout;
+            layout.source = prefixindex::LayoutSource::kSglang;
+            layout.readable_domains.insert(store.storage_domain);
+        } else {
+            return {false, "expected SGLang HiCache reader"};
+        }
+    }
     if (layout.layout &&
         svc.publisher_kind == common::PublisherKind::kMooncake) {
         // The declaration identifies the engine's Store domain, whereas a

@@ -184,12 +184,14 @@ std::string MakeServiceKey(const std::string& instance_id,
 
 class EventManager {
    public:
+    using StoreLayouts =
+        std::unordered_map<prefixindex::ContextKey, prefixindex::SourceLayout>;
     // max_blocks_per_context caps the prefix entries kept per index context;
     // zero disables capacity eviction.
-    EventManager(
-        std::vector<common::ServiceConfig> services, int http_server_port,
-        int rpc_server_port = 0,
-        size_t max_blocks_per_context = prefixindex::kDefaultMaxBlocks);
+    EventManager(std::vector<common::ServiceConfig> services,
+                 int http_server_port, int rpc_server_port = 0,
+                 size_t max_blocks_per_context = prefixindex::kDefaultMaxBlocks,
+                 StoreLayouts store_layouts = {});
     ~EventManager();
     EventManager(const EventManager&) = delete;
     EventManager& operator=(const EventManager&) = delete;
@@ -253,6 +255,7 @@ class EventManager {
 
     prefixindex::PrefixCacheTable indexer_;
     std::vector<common::ServiceConfig> services_;
+    const StoreLayouts store_layouts_;
     int http_server_port_;
     int rpc_server_port_;
 

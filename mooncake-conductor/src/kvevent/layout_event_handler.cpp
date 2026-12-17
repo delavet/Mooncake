@@ -64,7 +64,11 @@ std::string ObjectMutation(const common::ServiceConfig& service,
     if (fields.backend_id.empty() || !object.object_key ||
         object.object_key->empty())
         return "backend_id and object_key are required";
+    const bool sglang =
+        binding.hash_domain == prefixindex::HashDomain::kSglangStorage;
     if (fields.tenant_id != service.tenant_id ||
+        (sglang && fields.block_size &&
+         *fields.block_size != service.block_size) ||
         (fields.model_name && *fields.model_name != service.model_name &&
          fields.model_name != binding.physical_model_name) ||
         (fields.lora_name && *fields.lora_name != service.lora_name))
@@ -75,6 +79,11 @@ std::string ObjectMutation(const common::ServiceConfig& service,
         if (key.size() <= rule.key_prefix.size() + rule.key_suffix.size() ||
             !key.starts_with(rule.key_prefix) ||
             !key.ends_with(rule.key_suffix))
+            continue;
+        // Only a complete native digest can certify a SGLang Store object.
+        // A projected prefix alone is not a physical object key.
+        if (sglang &&
+            key.size() != rule.key_prefix.size() + 64 + rule.key_suffix.size())
             continue;
         if (selected) return "object key matches multiple layout rules";
         selected = &rule;

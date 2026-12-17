@@ -600,7 +600,11 @@ std::string KVEventHandler::HandleSglangBatch(
         *batch.data_parallel_rank != service_.dp_rank) {
         return "batch data_parallel_rank conflicts with trusted registration";
     }
-    if (layout_.layout && !layout_.layout->unavailable_reason.empty())
+    // Storage-only layouts intentionally have no native group mapping.
+    // Coalesced SGLang BlockStored pages do not certify local Mamba state,
+    // and must not fill a hole in the Store's dense chain either.
+    if (layout_.layout &&
+        (!layout_.layout->unavailable_reason.empty() || layout_.groups.empty()))
         return "";
     for (size_t index = 0; index < batch.events.size(); ++index) {
         const auto& decoded = batch.events[index];

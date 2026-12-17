@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "conductor/common/types.h"
+#include "conductor/prefixindex/cache_layout.h"
 
 namespace mooncake::conductor::kvevent {
 
@@ -15,6 +16,8 @@ struct StaticServiceConfig {
     // nullopt means a legacy config; an empty value is a configured but
     // invalid address. Neither case prevents subscribing to KV events.
     std::optional<std::string> engine_http_base_url;
+    // The Store publisher declares the physical inventory once for all readers.
+    std::optional<prefixindex::SourceLayout> sglang_hicache;
 };
 
 // Loads the static service list from CONDUCTOR_CONFIG_PATH (default
