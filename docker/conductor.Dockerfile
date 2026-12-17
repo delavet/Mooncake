@@ -75,24 +75,23 @@ COPY --from=pybind11-deps ${PYBIND11_DIR} ./${PYBIND11_SUBMODULE_PATH}
 COPY . .
 
 ###############################################################################
-# Stage 2: build the Conductor server
+# Stage 2: build a standalone KV-events-enabled Store Master
 ###############################################################################
 FROM source AS builder
 
 ARG CMAKE_BUILD_TYPE=Release
-ARG ENABLE_DEBUG_SYMBOLS=ON
+ENV CXXFLAGS=-O1
+ARG ENABLE_DEBUG_SYMBOLS=OFF
 ARG BUILD_JOBS=2
 
-# Transfer Engine, Store, EP and the Python wheel stay off: Conductor needs only
-# mooncake-common and mooncake-conductor, so neither CUDA nor Torch is required.
 # Bind mounts expose the prefetched archives without copying them into layers.
 RUN --network=none --mount=type=bind,from=boost-deps,source=${BOOST_ARCHIVE},target=${BOOST_ARCHIVE} \
     --mount=type=bind,from=ylt-deps,source=${YLT_ARCHIVE},target=${YLT_ARCHIVE} \
     unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY && \
     cmake -S . -B build -G Ninja \
-        -DWITH_CONDUCTOR=ON \
+        -DWITH_CONDUCTOR=OFF \
         -DWITH_TE=OFF \
-        -DWITH_STORE=OFF \
+        -DWITH_STORE=ON -DENABLE_KV_EVENTS=ON -DSTORE_USE_JEMALLOC=OFF \
         -DWITH_STORE_RUST=OFF \
         -DWITH_EP=OFF \
         -DUSE_CUDA=OFF \
@@ -101,12 +100,12 @@ RUN --network=none --mount=type=bind,from=boost-deps,source=${BOOST_ARCHIVE},tar
         -DBUILD_BENCHMARK=OFF \
         -DBOOST_ARCHIVE="$BOOST_ARCHIVE" \
         -DYLT_ARCHIVE="$YLT_ARCHIVE" \
-        -DCMAKE_BUILD_TYPE="${CMAKE_BUILD_TYPE}" \
+        -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" -DCMAKE_BUILD_TYPE="${CMAKE_BUILD_TYPE}" \
         -DENABLE_DEBUG_SYMBOLS="${ENABLE_DEBUG_SYMBOLS}" && \
-    cmake --build build --target mooncake_conductor --parallel "${BUILD_JOBS}"
+    cmake --build build --target mooncake_master --parallel "${BUILD_JOBS}"
 
 ###############################################################################
-# Stage 3: install runtime dependencies and the Conductor server
+# Stage 3: install runtime dependencies and the test Master
 ###############################################################################
 FROM ubuntu:${UBUNTU_VERSION} AS runtime
 
@@ -117,7 +116,7 @@ RUN apt-get update && \
         ca-certificates \
         libcurl4 \
         libgoogle-glog0v5 \
-        libibverbs1 \
+        libibverbs1 libnuma1 liburing2 libxxhash0 libzstd1 libhiredis0.14 \
         libjsoncpp25 \
         libssl3 \
         libyaml-cpp0.7 \
@@ -126,14 +125,14 @@ RUN apt-get update && \
     && rm -rf /var/lib/apt/lists/*
 
 ARG MOONCAKE_WORK_DIR
-COPY --from=builder ${MOONCAKE_WORK_DIR}/build/mooncake-conductor/mooncake_conductor /usr/local/bin/mooncake_conductor
+COPY --from=builder ${MOONCAKE_WORK_DIR}/build/mooncake-store/src/mooncake_master /usr/local/bin/mooncake_master
 # asio_shared is built next to the server and is not part of any system package.
 COPY --from=builder ${MOONCAKE_WORK_DIR}/build/mooncake-common/libasio.so /usr/local/lib/libasio.so
 RUN ldconfig
 
 # Fail the build instead of the container when a runtime library is missing.
-RUN if ldd /usr/local/bin/mooncake_conductor | grep -q "not found"; then \
-        ldd /usr/local/bin/mooncake_conductor >&2; \
+RUN if ldd /usr/local/bin/mooncake_master | grep -q "not found"; then \
+        ldd /usr/local/bin/mooncake_master >&2; \
         exit 1; \
     fi
 
@@ -151,4 +150,4 @@ USER 65532:65532
 
 # tini as PID 1 to forward signals; Conductor stops on SIGINT or SIGTERM.
 ENTRYPOINT ["tini", "-g", "--"]
-CMD ["mooncake_conductor"]
+CMD ["mooncake_master"]
