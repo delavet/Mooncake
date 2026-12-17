@@ -133,6 +133,7 @@ class KVEventHandler : public zmq::EventHandler {
 
     std::string HandleGroupedVllmStored(const zmq::VllmStoredEvent& event);
     std::string HandleGroupedVllmRemoved(const zmq::VllmRemovedEvent& event);
+    std::string HandleSglangCheckpoint(const zmq::SglangCheckpointEvent& event);
     std::string HandleGroupedSglangStored(const zmq::SglangStoredEvent& event);
     std::string HandleGroupedSglangRemoved(
         const zmq::SglangRemovedEvent& event);

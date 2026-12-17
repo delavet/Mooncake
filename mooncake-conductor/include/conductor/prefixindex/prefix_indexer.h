@@ -97,6 +97,9 @@ struct CacheHitResult {
     int64_t cpu_share = 0;
     int64_t disk = 0;
 
+    // Present only for page-only HiCache readers. Never part of
+    // longest_match_tokens.
+    std::optional<int64_t> local_kv_estimate;
     bool operator==(const CacheHitResult&) const = default;
 };
 

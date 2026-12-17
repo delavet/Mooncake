@@ -59,10 +59,17 @@ struct SglangRemovedEvent {
     std::optional<std::string> medium;
 };
 
+// A checkpoint covers the prefix ending at each supplied native block hash.
+struct SglangCheckpointEvent {
+    std::vector<uint64_t> block_hashes;
+    std::optional<std::string> medium;
+    bool stored = false;
+};
+
 struct SglangClearedEvent {};
 
-using SglangEvent =
-    std::variant<SglangStoredEvent, SglangRemovedEvent, SglangClearedEvent>;
+using SglangEvent = std::variant<SglangStoredEvent, SglangRemovedEvent,
+                                 SglangClearedEvent, SglangCheckpointEvent>;
 
 struct MooncakeEventFields {
     uint64_t event_id = 0;

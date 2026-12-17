@@ -163,7 +163,10 @@ std::optional<prefixindex::SourceLayout> ParseSglangHiCache(
     using namespace prefixindex;
     if (service.publisher_kind != common::PublisherKind::kMooncake ||
         service.hash_profile.strategy != "sglang" ||
-        !service.lora_name.empty() || !value.isObject() || value.size() != 3 ||
+        !service.lora_name.empty() || !value.isObject() ||
+        value.size() != (value.isMember("local_checkpoint_events") ? 4u : 3u) ||
+        (value.isMember("local_checkpoint_events") &&
+         !value["local_checkpoint_events"].isBool()) ||
         !value["key_prefix"].isString() ||
         value["key_prefix"].asString().empty())
         return std::nullopt;
@@ -173,7 +176,10 @@ std::optional<prefixindex::SourceLayout> ParseSglangHiCache(
     layout->id = "sglang-hicache/" + prefix;
     layout->hash_unit_tokens = service.block_size;
     layout->alignment_tokens = service.block_size;
-    layout->hash_domains = {HashDomain::kSglangStorage};
+    layout->hash_domains = {HashDomain::kSglangStorage,
+                            HashDomain::kSglangEvent};
+    layout->local_checkpoint_events =
+        value.get("local_checkpoint_events", false).asBool();
 
     SourceLayout binding;
     binding.source = LayoutSource::kMooncake;

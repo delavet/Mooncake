@@ -600,9 +600,7 @@ std::string KVEventHandler::HandleSglangBatch(
         *batch.data_parallel_rank != service_.dp_rank) {
         return "batch data_parallel_rank conflicts with trusted registration";
     }
-    // Storage-only layouts intentionally have no native group mapping.
-    // Coalesced SGLang BlockStored pages do not certify local Mamba state,
-    // and must not fill a hole in the Store's dense chain either.
+    // A model name alone cannot certify a grouped layout.
     if (layout_.layout &&
         (!layout_.layout->unavailable_reason.empty() || layout_.groups.empty()))
         return "";
@@ -622,6 +620,9 @@ std::string KVEventHandler::HandleSglangBatch(
                 } else if constexpr (std::is_same_v<Event,
                                                     zmq::SglangRemovedEvent>) {
                     return HandleSglangRemoved(event, metadata);
+                } else if constexpr (std::is_same_v<
+                                         Event, zmq::SglangCheckpointEvent>) {
+                    return HandleSglangCheckpoint(event);
                 } else {
                     return HandleSglangCleared(metadata);
                 }

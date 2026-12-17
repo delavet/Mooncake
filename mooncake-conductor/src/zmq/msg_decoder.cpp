@@ -523,6 +523,18 @@ ValueResult<SglangEvent> ParseSglangEvent(const object& raw) {
         return ValueResult<SglangEvent>::Ok(SglangClearedEvent{});
     }
 
+    if (type == "CheckpointStored" || type == "CheckpointRemoved") {
+        SglangCheckpointEvent event;
+        event.stored = type == "CheckpointStored";
+        if (!ParseRequired(reader, "block_hashes", ParseSglangHashes,
+                           &event.block_hashes, &error) ||
+            !ParseRequired(reader, "medium", ParseNullableString, &event.medium,
+                           &error))
+            return ValueResult<SglangEvent>::Err(error);
+        if (event.block_hashes.empty() || !event.medium)
+            return ValueResult<SglangEvent>::Err("missing checkpoint identity");
+        return ValueResult<SglangEvent>::Ok(std::move(event));
+    }
     if (type == "BlockRemoved") {
         for (std::string_view field : kSglangFields) {
             if (!kSglangRemovedFields.contains(field) &&

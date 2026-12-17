@@ -1520,6 +1520,35 @@ TEST(DecodeSglangEventBatch, RejectsCacheContentKeysOnRemovedAndCleared) {
                         "AllBlocksCleared contains recognized key");
 }
 
+TEST(DecodeSglangEventBatch, DecodesIndependentCheckpointTransitions) {
+    const std::string payload = PackSglangBatch(3, [](Packer& packer) {
+        for (auto tag :
+             {"CheckpointStored", "CheckpointRemoved", "CheckpointStored"}) {
+            packer.pack_map(3);
+            packer.pack("type");
+            packer.pack(std::string(tag));
+            packer.pack("medium");
+            packer.pack("GPU");
+            packer.pack("block_hashes");
+            packer.pack_array(1);
+            packer.pack_int64(-1);
+        }
+    });
+    const auto result = DecodeSglangEventBatch(payload.data(), payload.size());
+    ASSERT_TRUE(result.ok) << result.error;
+    ASSERT_EQ(result.batch.events.size(), 3u);
+    for (size_t i = 0; i < 3; ++i) {
+        const auto& decoded = result.batch.events[i];
+        ASSERT_TRUE(decoded.ok()) << decoded.error;
+        auto event =
+            std::get_if<mooncake::conductor::zmq::SglangCheckpointEvent>(
+                &*decoded.event);
+        ASSERT_NE(event, nullptr);
+        EXPECT_EQ(event->stored, i != 1);
+        EXPECT_EQ(event->block_hashes.front(), UINT64_MAX);
+    }
+}
+
 TEST(DecodeSglangEventBatch, KeepsValidSiblingsWhenOneEventIsInvalid) {
     const std::string payload = PackSglangBatch(3, [](Packer& packer) {
         PackSglangStored(packer, 5);
